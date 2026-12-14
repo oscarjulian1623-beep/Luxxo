@@ -2762,18 +2762,33 @@
     }
 
     /* ---------- Sincronización Google Sheets ---------- */
-    var syncP = null, flushP = null;
+    var syncP = null, flushP = null, sharedOrdersRefreshP = null;
     var guideQueue = [], guideQueueError = "", guideActionError = "", guideNotice = "", guideLoading = false, guideCopying = false, guideRefreshP = null, guideQueueRevision = 0;
+    function parseApiResponse(response) {
+      return response.text().then(function (text) {
+        var data;
+        try {
+          data = JSON.parse(text);
+        } catch (error) {
+          var message = response.status === 404
+            ? "La ruta /api no está disponible en Netlify (HTTP 404)."
+            : "El servidor devolvió una respuesta que no es JSON (HTTP " + response.status + ").";
+          throw new Error(message);
+        }
+        if (!response.ok) throw new Error((data && data.error) || "Error HTTP " + response.status);
+        return data;
+      });
+    }
     function postOne(payload) {
       return fetch(S.api, { method: "POST", body: JSON.stringify(payload) })
-        .then(function (r) { return r.json() })
+        .then(parseApiResponse)
         .then(function (d) { if (!d || !d.ok) throw new Error((d && d.error) || "Error al guardar"); return d });
     }
     function skipTargetsDeletedOrder(payload) {
       var id = String(payload.id || ""), date = id.split("|")[0];
       if (!date || payload.act !== "skipGuide") return Promise.resolve(false);
       var url = S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=sharedOrders&date=" + encodeURIComponent(date);
-      return fetch(url).then(function (r) { return r.json() }).then(function (shared) {
+      return fetch(url).then(parseApiResponse).then(function (shared) {
         if (!shared || !shared.ok) throw new Error((shared && shared.error) || "No se pudieron verificar los pedidos eliminados");
         return (shared.deletedIds || []).indexOf(id) >= 0;
       });
@@ -2821,7 +2836,7 @@
       if (!silent) { msg("Sincronizando con Google Sheets...", true); render() }
       syncP = flushQueue().then(function () {
         return fetch(S.api);
-      }).then(function (r) { return r.json() }).then(function (d) {
+      }).then(parseApiResponse).then(function (d) {
         if (!d || !d.ok) throw new Error((d && d.error) || "Respuesta inválida");
         if (S.queue.length) { syncP = null; syncing = false; return syncSheet(silent) }
         S.catalog = d.catalog || [];
@@ -2832,7 +2847,7 @@
         S.history = d.history || [];
         S.seedV = 1;
         var sharedUrl = S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=sharedOrders&date=" + encodeURIComponent(S.dayDate || todayISO());
-        return fetch(sharedUrl).then(function (r) { return r.json() }).then(function (shared) {
+        return fetch(sharedUrl).then(parseApiResponse).then(function (shared) {
           if (!shared || !shared.ok) throw new Error((shared && shared.error) || "No se pudieron cargar los pedidos compartidos");
           lastSharedOrdersSignature = JSON.stringify({orders: shared.orders || [], deletedIds: shared.deletedIds || [], closedIds: shared.closedIds || []});
           mergeSharedOrders(shared.orders || [], shared.deletedIds || [], shared.closedIds || []);
@@ -2861,8 +2876,9 @@
     }
     function refreshSharedOrders(silent) {
       if (!S.api || MOBILE_MODE || !dailySyncReady || syncing) return Promise.resolve();
+      if (sharedOrdersRefreshP) return sharedOrdersRefreshP;
       var url = S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=sharedOrders&date=" + encodeURIComponent(S.dayDate || todayISO());
-      return fetch(url).then(function (r) { return r.json() }).then(function (shared) {
+      sharedOrdersRefreshP = fetch(url).then(parseApiResponse).then(function (shared) {
         if (!shared || !shared.ok) throw new Error((shared && shared.error) || "No se pudieron actualizar los pedidos compartidos");
         var signature = JSON.stringify({orders: shared.orders || [], deletedIds: shared.deletedIds || [], closedIds: shared.closedIds || []});
         if (signature !== lastSharedOrdersSignature) {
@@ -2872,7 +2888,11 @@
         }
       }).catch(function (err) {
         if (!silent) msg("No se pudieron actualizar los pedidos compartidos: " + (err && err.message ? err.message : "Error de conexión"));
+      }).then(function (result) {
+        sharedOrdersRefreshP = null;
+        return result;
       });
+      return sharedOrdersRefreshP;
     }
 
     function enqueueGuideOrders(orders) {
@@ -2897,7 +2917,7 @@
       if (!silent) { guideLoading = true; render() }
       var revision = guideQueueRevision;
       var url = S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=guideQueue&date=" + encodeURIComponent(todayISO());
-      guideRefreshP = fetch(url).then(function (r) { return r.json() }).then(function (d) {
+      guideRefreshP = fetch(url).then(parseApiResponse).then(function (d) {
         if (!d || !d.ok) throw new Error((d && d.error) || "Respuesta inválida");
         var next = d.guides || [];
         var changed = guideQueueSignature(guideQueue) !== guideQueueSignature(next);
@@ -3532,7 +3552,7 @@
       evidenceLoading = true; evidenceError = ""; render();
       var url = S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=evidences&date=" +
         encodeURIComponent(evidenceDate) + "&carrier=" + encodeURIComponent(evidenceCarrier);
-      return fetch(url).then(function (response) { return response.json(); }).then(function (data) {
+      return fetch(url).then(parseApiResponse).then(function (data) {
         if (!data || !data.ok) throw new Error((data && data.error) || "Respuesta inválida");
         evidenceRecords = data.evidences || [];
         evidenceLoading = false; evidenceError = ""; render();
@@ -4072,7 +4092,7 @@
         if (!S.api) { msg("Conecta Google Sheets en Catálogo para buscar cierres pasados."); return }
         histSearchLoading = true; histSearchRes = null; render();
         fetch(S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=findGuia&q=" + encodeURIComponent(hq))
-          .then(function (r) { return r.json() })
+          .then(parseApiResponse)
           .then(function (d) { histSearchLoading = false; histSearchRes = (d && d.matches) || []; render() })
           .catch(function () { histSearchLoading = false; msg("No se pudo consultar Google Sheets."); render() });
         return;
@@ -4083,7 +4103,7 @@
         if (!S.api) { msg("Conecta Google Sheets en Catálogo para ver ese día."); return }
         histDayData = { date: dt, orders: [] }; histDayLoading = true; render();
         fetch(S.api + (S.api.indexOf("?") >= 0 ? "&" : "?") + "act=day&date=" + encodeURIComponent(dt))
-          .then(function (r) { return r.json() })
+          .then(parseApiResponse)
           .then(function (d) { histDayLoading = false; histDayData = { date: dt, orders: (d && d.orders) || [] }; render() })
           .catch(function () { histDayLoading = false; histDayData = null; msg("No se pudo cargar el detalle de ese día."); render() });
         return;
