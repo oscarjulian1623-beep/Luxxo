@@ -1,0 +1,4 @@
+/api /.netlify/functions/api 200
+/movil /Pedidos%20de%20bodega.html 200
+/movil/ /Pedidos%20de%20bodega.html 200
+/movil/* /Pedidos%20de%20bodega.html 200
